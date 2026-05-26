@@ -1,0 +1,83 @@
+import random
+import socket
+from project_global import BUFFER_SIZE, LOSS_PROB, PACKET_HEADER_SIZE, TIMEOUT_SEC
+
+
+def seed_loss(seed: int | None) -> None:
+    if seed is not None:
+        random.seed(seed)
+
+
+def make_packet(pkt_type: str, seq: int, payload: bytes) -> bytes:
+    pkt_type_byte = pkt_type.encode("ascii")
+    length_bytes = len(payload).to_bytes(2, "big")
+    return pkt_type_byte + bytes([seq]) + length_bytes + payload
+
+
+def parse_packet(packet: bytes) -> tuple[str, int, bytes]:
+    if len(packet) < PACKET_HEADER_SIZE:
+        raise ValueError("Invalid packet")
+    pkt_type = chr(packet[0])
+    seq = packet[1]
+    length = int.from_bytes(packet[2:4], "big")
+    payload = packet[4:4 + length]
+    return pkt_type, seq, payload
+
+
+def send_with_loss(sock: socket.socket, data: bytes, addr: tuple[str, int], label: str) -> None:
+    if random.random() < LOSS_PROB:
+        print(f"DROP {label}")
+        return
+    sock.sendto(data, addr)
+
+
+def rdt_send(sock: socket.socket, addr: tuple[str, int], payload: bytes, seq: int, role: str) -> int:
+    while True:
+        packet = make_packet("D", seq, payload)
+        print(f"{role} SEND DATA seq={seq} len={len(payload)}")
+        send_with_loss(sock, packet, addr, f"{role} DATA seq={seq}")
+
+        sock.settimeout(TIMEOUT_SEC)
+        try:
+            response, _ = sock.recvfrom(BUFFER_SIZE)
+        except socket.timeout:
+            print(f"{role} TIMEOUT waiting ACK seq={seq}")
+            continue
+        finally:
+            sock.settimeout(None)
+
+        try:
+            pkt_type, ack_seq, _ = parse_packet(response)
+        except ValueError:
+            print(f"{role} IGNORE invalid ACK")
+            continue
+
+        if pkt_type == "A" and ack_seq == seq:
+            print(f"{role} RECV ACK seq={ack_seq}")
+            return 1 - seq
+
+        print(f"{role} IGNORE unexpected packet type={pkt_type} seq={ack_seq}")
+
+
+def rdt_recv(sock: socket.socket, expected_seq: int, role: str) -> tuple[bytes, tuple[str, int], int]:
+    while True:
+        packet, addr = sock.recvfrom(BUFFER_SIZE)
+        try:
+            pkt_type, seq, payload = parse_packet(packet)
+        except ValueError:
+            print(f"{role} IGNORE invalid packet")
+            continue
+
+        if pkt_type != "D":
+            print(f"{role} IGNORE non-data packet type={pkt_type}")
+            continue
+
+        if seq == expected_seq:
+            print(f"{role} RECV DATA seq={seq} len={len(payload)}")
+            ack = make_packet("A", seq, b"")
+            send_with_loss(sock, ack, addr, f"{role} ACK seq={seq}")
+            return payload, addr, 1 - expected_seq
+
+        print(f"{role} DUPLICATE DATA seq={seq} (expected {expected_seq})")
+        ack = make_packet("A", 1 - expected_seq, b"")
+        send_with_loss(sock, ack, addr, f"{role} ACK seq={1 - expected_seq}")
