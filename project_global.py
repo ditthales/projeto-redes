@@ -11,3 +11,4 @@ OUTPUT_DIR = "client_out"
 TIMEOUT_SEC = 1.0
 LOSS_PROB = 0.2
 LOSS_SEED = None
+DEBUG_RDT = False
